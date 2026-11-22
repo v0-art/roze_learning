@@ -19,7 +19,8 @@ export function RelationalV3Content({courseId,onUpdated}:{courseId:string;onUpda
    const bytes=new Uint8Array(await file.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));const zipBase64=btoa(binary);
    const check=await relationalRequest<Preview>(`${base}/preview`,{zipBase64});
    const result=await relationalRequest<Preview&{publication:Publication}>(`${base}/import`,{zipBase64});await refresh();await onUpdated?.();setWarnings(check.warnings||[]);
-   setNotice(`Пакет загружен и опубликован. Новых материалов: ${result.changes.filter(c=>c.action==='create').length}, обновлено: ${result.changes.filter(c=>c.action==='update').length}, без изменений: ${result.changes.filter(c=>c.action==='unchanged').length}.`);
+   const changedLessons=result.changes.filter(c=>c.action==='update'&&c.kind==='lesson').length;
+   setNotice(`Пакет загружен и опубликован. Новых материалов: ${result.changes.filter(c=>c.action==='create').length}, обновлено: ${result.changes.filter(c=>c.action==='update').length}, без изменений: ${result.changes.filter(c=>c.action==='unchanged').length}.${changedLessons?` Из обновлённых материалов занятий: ${changedLessons}.`:''} Подсчитаны элементы пакета, а не файлы.`);
   }catch(err){setError(err instanceof Error?err.message:'Не удалось проверить или загрузить пакет.')}finally{setBusy(false)}
  }
  async function publishAll(){setBusy(true);setError('');setNotice('');setWarnings([]);try{const result=await relationalRequest<Publication>(`${base}/publish-all`,{});await refresh();await onUpdated?.();setNotice(`Опубликовано материалов: ${result.published.length}.`);setWarnings(result.skipped.map(item=>`${item.id}: ${item.reason}`))}catch(err){setError(err instanceof Error?err.message:'Не удалось опубликовать материалы.')}finally{setBusy(false)}}

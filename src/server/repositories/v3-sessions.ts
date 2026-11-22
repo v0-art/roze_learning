@@ -58,9 +58,14 @@ export async function readV3ExamBanks(db:PoolClient,actor:string,courseId:string
 export async function createV3Session(db:PoolClient,student:string,courseId:string,itemId:string,regulationId:string){
  await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ');try{
   await requireStudentAccess(db,student,courseId,student);await db.query('SELECT 1 FROM course_students WHERE course_id=$1 AND student_id=$2 FOR UPDATE',[courseId,student]);
-  const existing=await db.query(`SELECT s.id FROM v3_sessions s LEFT JOIN v3_reports r ON r.session_id=s.id WHERE s.course_id=$1 AND s.student_id=$2 AND s.item_id=$3 AND r.session_id IS NULL ORDER BY s.created_at DESC LIMIT 1`,[courseId,student,itemId]);if(existing.rowCount){await db.query('COMMIT');return {id:existing.rows[0].id,existing:true}}
+  const existing=await db.query(`SELECT s.id,s.item_kind,s.item_revision,s.regulation_id,s.regulation_revision FROM v3_sessions s LEFT JOIN v3_reports r ON r.session_id=s.id WHERE s.course_id=$1 AND s.student_id=$2 AND s.item_id=$3 AND r.session_id IS NULL ORDER BY s.attempt_number DESC LIMIT 1`,[courseId,student,itemId]);
+  const item=await published(db,courseId,itemId),regulation=await published(db,courseId,regulationId);
+  // Keep issued assessments and their tickets fixed. For lessons, issue a fresh
+  // snapshot when the published lesson or regulation changes; old reports remain valid.
+  const previous=existing.rows[0];
+  if(previous&&(['exam','control_work'].includes(previous.item_kind)||(item&&regulation&&previous.item_revision===item.revision&&previous.regulation_id===regulationId&&previous.regulation_revision===regulation.revision))){await db.query('COMMIT');return {id:previous.id,existing:true}}
   const plan=await readV3Plan(db,courseId),decision=decideV3Access(plan,await progress(db,courseId,student),itemId);if(!decision.available)throw new AccessDenied();
-  const item=await published(db,courseId,itemId),regulation=await published(db,courseId,regulationId);const planItem=plan.find(i=>i.id===itemId);
+  const planItem=plan.find(i=>i.id===itemId);
   if(!item||!planItem||item.kind!==planItem.kind)throw missing('Мероприятие не опубликовано.');if(!regulation||regulation.kind!=='regulation')throw missing('Регламент не опубликован.');
   const regulationPath=regulation.content.content?.textPath,regulationText=typeof regulationPath==='string'?regulation.assets[regulationPath]:regulation.content.content?.text;
   if(typeof regulationText!=='string'||!regulationText.trim())throw invalid('Текст опубликованного регламента отсутствует.');
