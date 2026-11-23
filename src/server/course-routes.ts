@@ -1,4 +1,5 @@
 import {Router} from 'express';import type {Pool,PoolClient} from 'pg';
+import {getFirstLessonInstruction,saveFirstLessonInstruction} from './repositories/courses';
 import {AccessDenied,grantMentorRole,revokeMentorRole,createCourse,addMentorToCourse,inviteMentorByUsername,updateMentorPermissions,enrollStudent,archiveCourseStudent,listAccessibleCourses,listStudentAttempts,readStudentAttempt,listAssignedStudents,listCourseRoster,listCourseMentors,listOwnMentors,listCourseModules,listModuleTopics,listTopicLessons,readCourseLesson} from './repositories/courses';
 import {listMentors,createMentorAccount,createStudentAccount} from './repositories/account-management';
 import {listCourseFiles,addCourseFile,updateCourseFile,archiveCourseFile,readCourseFile} from './repositories/library';
@@ -40,6 +41,8 @@ export function createCourseRouter(pool:Pool):Router {
  router.get('/profile',handler((db,actor)=>getProfile(db,actor)));
  router.post('/profile',handler((db,actor,req)=>updateProfile(db,actor,req.body?.displayName,req.body?.avatarUrl)));
  router.get('/courses',handler((db,actor)=>listAccessibleCourses(db,actor)));
+ router.get('/courses/:courseId/first-lesson-instruction',handler((db,actor,req)=>getFirstLessonInstruction(db,actor,requireId(req.params.courseId))));
+ router.post('/courses/:courseId/first-lesson-instruction',handler((db,actor,req)=>saveFirstLessonInstruction(db,actor,requireId(req.params.courseId),req.body?.text,req.body?.revision)));
  router.post('/courses',handler((db,actor,req)=>{const id=requireId(req.body?.id);const title=req.body?.title;if(typeof title!=='string'||!title.trim()||title.length>200){const e:any=new Error('Invalid title');e.code='INVALID_INPUT';throw e;}return createCourse(db,actor,id,title.trim())}));
  router.post('/courses/:courseId/mentors',handler((db,actor,req)=>addMentorToCourse(db,actor,requireId(req.params.courseId),requireId(req.body?.mentorId))));
  router.post('/courses/:courseId/mentors/invite',handler((db,actor,req)=>inviteMentorByUsername(db,actor,requireId(req.params.courseId),req.body?.username)));

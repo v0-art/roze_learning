@@ -1,4 +1,27 @@
 import type { PoolClient } from 'pg';
+import {DEFAULT_FIRST_LESSON_INSTRUCTION} from '../first-lesson-instruction';
+
+export async function getFirstLessonInstruction(db:PoolClient,actorId:string,courseId:string){
+  await requireMentor(db,actorId,courseId,'can_manage_content');
+  const result=await db.query('SELECT first_lesson_instruction,first_lesson_instruction_revision FROM courses WHERE id=$1',[courseId]);
+  if(!result.rowCount)throw new AccessDenied();
+  return {text:result.rows[0].first_lesson_instruction ?? DEFAULT_FIRST_LESSON_INSTRUCTION,revision:result.rows[0].first_lesson_instruction_revision};
+}
+export async function saveFirstLessonInstruction(db:PoolClient,actorId:string,courseId:string,text:unknown,expectedRevision:unknown){
+  if(typeof text!=='string'||Buffer.byteLength(text,'utf8')>32000||!Number.isSafeInteger(expectedRevision)||Number(expectedRevision)<1)throw Object.assign(new Error('Текст должен быть не больше 32 КБ; откройте настройки заново.'),{code:'INVALID_INPUT'});
+  await db.query('BEGIN');try{
+    await requireMentor(db,actorId,courseId,'can_manage_content');
+    const current=await db.query('SELECT first_lesson_instruction,first_lesson_instruction_revision FROM courses WHERE id=$1 FOR UPDATE',[courseId]);
+    if(!current.rowCount)throw new AccessDenied();
+    const row=current.rows[0];if(row.first_lesson_instruction_revision!==expectedRevision)throw Object.assign(new Error('Текст уже изменён. Обновите настройки и повторите сохранение.'),{code:'CONFLICT'});
+    if((row.first_lesson_instruction ?? DEFAULT_FIRST_LESSON_INSTRUCTION)!==text){
+      await db.query('UPDATE courses SET first_lesson_instruction=$2,first_lesson_instruction_revision=first_lesson_instruction_revision+1 WHERE id=$1',[courseId,text]);
+      await db.query("INSERT INTO course_audit_events(course_id,actor_id,action,target_type,target_id) VALUES($1,$2,'UPDATE_FIRST_LESSON_INSTRUCTION','COURSE',$1)",[courseId,actorId]);
+      row.first_lesson_instruction_revision++;
+    }
+    await db.query('COMMIT');return {text,revision:row.first_lesson_instruction_revision};
+  }catch(error){await db.query('ROLLBACK');throw error}
+}
 
 /** Actor IDs come exclusively from the authenticated server session, never the request body. */
 export class AccessDenied extends Error { constructor() {super('Доступ к операции запрещён.');} }

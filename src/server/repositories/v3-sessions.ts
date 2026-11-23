@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';import fs from 'node:fs';import path from 'node:path';import type {PoolClient} from 'pg';import JSZip from 'jszip';
 import {requireStudentAccess,AccessDenied} from './courses';import {decideV3Access,type V3PlanItem,type V3ItemProgress} from '../../core/v3-sequence';import {validateV3} from '../v3-contracts';
+import {DEFAULT_FIRST_LESSON_INSTRUCTION} from '../first-lesson-instruction';
 const invalid=(message:string)=>Object.assign(new Error(message),{code:'INVALID_INPUT'});
 const missing=(message:string)=>Object.assign(new Error(message),{code:'NOT_FOUND'});
 
@@ -39,7 +40,8 @@ export async function readV3StudentCourse(db:PoolClient,actor:string,courseId:st
  if(items.some((item:any)=>!moduleIds.has(item.moduleId)))throw invalid('Для опубликованного плана ментору необходимо опубликовать соответствующий модуль.');
  const moduleOrder=new Map([...new Set(items.map(item=>item.moduleId))].map((id,index)=>[id,index]));
  const modules=entities.filter(e=>e.kind==='module').map(e=>({id:e.id,title:e.content.title})).sort((a,b)=>(moduleOrder.get(a.id)??Number.MAX_SAFE_INTEGER)-(moduleOrder.get(b.id)??Number.MAX_SAFE_INTEGER)||a.id.localeCompare(b.id));
- return {enabled:true,items,modules,topics:entities.filter(e=>e.kind==='topic').map(e=>({id:e.id,title:e.content.title,moduleId:e.content.moduleId})),regulations:entities.filter(e=>e.kind==='regulation').map(e=>({id:e.id,title:e.content.title}))};
+ const settings=await db.query('SELECT first_lesson_instruction FROM courses WHERE id=$1',[courseId]);
+ return {enabled:true,items,modules,topics:entities.filter(e=>e.kind==='topic').map(e=>({id:e.id,title:e.content.title,moduleId:e.content.moduleId})),regulations:entities.filter(e=>e.kind==='regulation').map(e=>({id:e.id,title:e.content.title})),firstLessonInstruction:settings.rows[0]?.first_lesson_instruction ?? DEFAULT_FIRST_LESSON_INSTRUCTION};
 }
 export async function readV3StudentOverview(db:PoolClient,actor:string,courseId:string,student:string){
  await requireStudentAccess(db,actor,courseId,student);
@@ -58,13 +60,17 @@ export async function readV3ExamBanks(db:PoolClient,actor:string,courseId:string
 export async function createV3Session(db:PoolClient,student:string,courseId:string,itemId:string,regulationId:string){
  await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ');try{
   await requireStudentAccess(db,student,courseId,student);await db.query('SELECT 1 FROM course_students WHERE course_id=$1 AND student_id=$2 FOR UPDATE',[courseId,student]);
-  const existing=await db.query(`SELECT s.id,s.item_kind,s.item_revision,s.regulation_id,s.regulation_revision FROM v3_sessions s LEFT JOIN v3_reports r ON r.session_id=s.id WHERE s.course_id=$1 AND s.student_id=$2 AND s.item_id=$3 AND r.session_id IS NULL ORDER BY s.attempt_number DESC LIMIT 1`,[courseId,student,itemId]);
+  const plan=await readV3Plan(db,courseId),isFirstLesson=plan.find(entry=>entry.kind==='lesson')?.id===itemId;
+  const settings=isFirstLesson?(await db.query('SELECT first_lesson_instruction,first_lesson_instruction_revision FROM courses WHERE id=$1',[courseId])).rows[0]:null;
+  const instruction=isFirstLesson?(settings?.first_lesson_instruction ?? DEFAULT_FIRST_LESSON_INSTRUCTION):null;
+  const instructionRevision=isFirstLesson?settings.first_lesson_instruction_revision:null;
+  const existing=await db.query(`SELECT s.id,s.item_kind,s.item_revision,s.regulation_id,s.regulation_revision,s.first_lesson_instruction_revision FROM v3_sessions s LEFT JOIN v3_reports r ON r.session_id=s.id WHERE s.course_id=$1 AND s.student_id=$2 AND s.item_id=$3 AND r.session_id IS NULL ORDER BY s.attempt_number DESC LIMIT 1`,[courseId,student,itemId]);
   const item=await published(db,courseId,itemId),regulation=await published(db,courseId,regulationId);
   // Keep issued assessments and their tickets fixed. For lessons, issue a fresh
   // snapshot when the published lesson or regulation changes; old reports remain valid.
   const previous=existing.rows[0];
-  if(previous&&(['exam','control_work'].includes(previous.item_kind)||(item&&regulation&&previous.item_revision===item.revision&&previous.regulation_id===regulationId&&previous.regulation_revision===regulation.revision))){await db.query('COMMIT');return {id:previous.id,existing:true}}
-  const plan=await readV3Plan(db,courseId),decision=decideV3Access(plan,await progress(db,courseId,student),itemId);if(!decision.available)throw new AccessDenied();
+  if(previous&&(['exam','control_work'].includes(previous.item_kind)||(item&&regulation&&previous.item_revision===item.revision&&previous.regulation_id===regulationId&&previous.regulation_revision===regulation.revision&&previous.first_lesson_instruction_revision===instructionRevision))){await db.query('COMMIT');return {id:previous.id,existing:true}}
+  const decision=decideV3Access(plan,await progress(db,courseId,student),itemId);if(!decision.available)throw new AccessDenied();
   const planItem=plan.find(i=>i.id===itemId);
   if(!item||!planItem||item.kind!==planItem.kind)throw missing('Мероприятие не опубликовано.');if(!regulation||regulation.kind!=='regulation')throw missing('Регламент не опубликован.');
   const regulationPath=regulation.content.content?.textPath,regulationText=typeof regulationPath==='string'?regulation.assets[regulationPath]:regulation.content.content?.text;
@@ -79,7 +85,8 @@ export async function createV3Session(db:PoolClient,student:string,courseId:stri
   if(item.kind==='exam'||item.kind==='control_work'){const bank=await published(db,courseId,item.content.content.assessmentBankId);if(!bank||bank.kind!=='assessment_bank')throw invalid('Банк билетов не опубликован.');const tickets=bank.content.content.tickets;if(!Array.isArray(tickets)||!tickets.length)throw invalid('В банке нет билетов.');const used=await db.query('SELECT ticket_id FROM v3_sessions WHERE course_id=$1 AND student_id=$2 AND item_id=$3 AND ticket_id IS NOT NULL',[courseId,student,itemId]);const already=new Set(used.rows.map(row=>row.ticket_id)),unused=tickets.filter((value:any)=>!already.has(value.ticketId)),available=unused.length?unused:tickets;ticket=available[crypto.randomInt(available.length)];bankRevision=bank.revision}
   const attempts=await db.query('SELECT count(*)::int n FROM v3_sessions WHERE course_id=$1 AND student_id=$2 AND item_id=$3',[courseId,student,itemId]);const attempt=attempts.rows[0].n+1;
   const zip=new JSZip(),files=['START_HERE.md','regulation.md','activity.md','context.json','report.schema.json'];
-  zip.file('START_HERE.md','Прочитайте manifest.json, regulation.md, activity.md, context.json и файлы content/. Следуйте регламенту и по схеме report.schema.json после занятия верните session-result.zip с report.json либо report.json. Для каждого ошибочного или частично верного ответа обязательно укажите исходный вопрос в questionText или разбор ошибки в feedback. По возможности также сохраните ответ ученика в studentAnswer; не выдумывайте отсутствующие данные.');
+  const start='Прочитайте manifest.json, regulation.md, activity.md, context.json и файлы content/. Следуйте регламенту и по схеме report.schema.json после занятия верните session-result.zip с report.json либо report.json. Для каждого ошибочного или частично верного ответа обязательно укажите исходный вопрос в questionText или разбор ошибки в feedback. По возможности также сохраните ответ ученика в studentAnswer; не выдумывайте отсутствующие данные.';
+  zip.file('START_HERE.md',instruction?.trim()?`${instruction}\n\n---\n\n${start}`:start);
   zip.file('report.schema.json',fs.readFileSync(path.join(process.cwd(),'contracts/rozephyr-v1/schemas/report.schema.json'),'utf8'));
   zip.file('regulation.md',regulationText);zip.file('context.json',JSON.stringify(context,null,2));
   let instructions=`# ${item.content.title}\n\nВид: ${item.kind}\nИдентификатор: ${itemId}\n`;
@@ -90,7 +97,7 @@ export async function createV3Session(db:PoolClient,student:string,courseId:stri
   if(ticket){const file='assessment/assignment.md';zip.file(file,`# Билет ${ticket.ticketId}\n\nВерсия банка: ${bankRevision}\n\n1. ${ticket.theory1}\n\n2. ${ticket.theory2}\n\n3. ${ticket.practical}\n\nРубрика:\n${JSON.stringify(item.content.content.rubric,null,2)}`);files.push(file)}
   const manifest={format:'rozephyr-session',formatVersion:'1.0',sessionId:id,studentRef:crypto.randomUUID(),courseId,itemId,itemType:item.kind,itemRevision:item.revision,regulationRevision:String(regulation.revision),createdAt:new Date().toISOString(),files};validateV3('session-manifest.schema.json',manifest);zip.file('manifest.json',JSON.stringify(manifest,null,2));
   const bytes=await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE'}),hash=crypto.createHash('sha256').update(bytes).digest();
-  await db.query(`INSERT INTO v3_sessions(id,course_id,student_id,item_id,item_kind,item_revision,regulation_id,regulation_revision,attempt_number,ticket_id,bank_revision,context,package_bytes,package_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,[id,courseId,student,itemId,item.kind,item.revision,regulationId,regulation.revision,attempt,ticket?.ticketId||null,bankRevision,JSON.stringify(context),bytes,hash]);
+  await db.query(`INSERT INTO v3_sessions(id,course_id,student_id,item_id,item_kind,item_revision,regulation_id,regulation_revision,attempt_number,ticket_id,bank_revision,context,package_bytes,package_sha256,first_lesson_instruction_revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,[id,courseId,student,itemId,item.kind,item.revision,regulationId,regulation.revision,attempt,ticket?.ticketId||null,bankRevision,JSON.stringify(context),bytes,hash,instructionRevision]);
   await db.query('COMMIT');return {id,existing:false};
  }catch(error){await db.query('ROLLBACK');throw error}
 }
