@@ -8,7 +8,7 @@ import {listStudentHomework,submitHomework,reviewHomework} from './repositories/
 import {readLearningSummary} from './repositories/learning-summary';
 import {readStudentActivity} from './repositories/activity';
 import {reviewLessonAttempt} from './repositories/attempt-review';
-import {getProfile,updateProfile} from './repositories/profile';
+import {getProfile,updateProfile,completeStudentTutorial} from './repositories/profile';
 import {listStudentNotifications} from './repositories/notifications';
 import {createLessonSnapshot} from './repositories/snapshots';
 import {submitLessonReport} from './repositories/reports';
@@ -39,6 +39,7 @@ export function createCourseRouter(pool:Pool):Router {
  const requireId=(value:unknown)=>{if(!validId(value)){const e:any=new Error('Invalid ID');e.code='INVALID_INPUT';throw e;}return value;};
  const requireV3Id=(value:unknown)=>{if(typeof value!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$/.test(value)){const e:any=new Error('Invalid ID');e.code='INVALID_INPUT';throw e;}return value;};
  router.get('/profile',handler((db,actor)=>getProfile(db,actor)));
+ router.post('/profile/student-tutorial-complete',handler((db,actor)=>completeStudentTutorial(db,actor)));
  router.post('/profile',handler((db,actor,req)=>updateProfile(db,actor,req.body?.displayName,req.body?.avatarUrl)));
  router.get('/courses',handler((db,actor)=>listAccessibleCourses(db,actor)));
  router.get('/courses/:courseId/first-lesson-instruction',handler((db,actor,req)=>getFirstLessonInstruction(db,actor,requireId(req.params.courseId))));
