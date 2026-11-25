@@ -1,7 +1,7 @@
 export type V3ItemKind='lesson'|'control_work'|'exam'|'remedial';
 export type V3PlanItem={id:string;kind:V3ItemKind;position:number;required:boolean;blocksNext:boolean};
 export type V3ItemProgress={id:string;completed:boolean;passed:boolean;mentorOverride:boolean;attemptsUsed:number;extraAttempts:number};
-export type V3Access={available:boolean;reason:'available'|'unpublished'|'prerequisite'|'attempts_exhausted';blockedBy?:string};
+export type V3Access={available:boolean;reason:'available'|'unpublished'|'prerequisite'|'attempts_exhausted'|'homework_required'|'snapshot_stale';blockedBy?:string;homeworkSubmitted?:number;homeworkTotal?:number};
 
 /** One access decision for an explicitly ordered plan. Nothing is derived from IDs. */
 export function decideV3Access(plan:V3PlanItem[],progress:V3ItemProgress[],targetId:string):V3Access{

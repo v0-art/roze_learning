@@ -53,11 +53,11 @@ export async function readV3Content(bytes:Buffer):Promise<{manifest:any;entries:
  const decoder=new TextDecoder('utf-8',{fatal:true});
  async function read(name:string):Promise<string>{if(!safe(name)||!zip.file(name))throw invalid(`Нет файла ${name}.`);try{return decoder.decode(await zip.file(name)!.async('uint8array'))}catch{throw invalid(`Файл ${name} не является корректным UTF-8.`)}}
  async function json(name:string):Promise<any>{const source=await read(name);try{return JSON.parse(source)}catch{throw invalid(`Некорректный JSON: ${name}.`)}}
- const manifest=await json('manifest.json');validateV3('content-manifest.schema.json',manifest);
+ const manifest=await json('manifest.json');const contentVersion=manifest?.formatVersion;if(contentVersion!=='1.0'&&contentVersion!=='1.1')throw invalid('Неподдерживаемая версия контракта содержимого.');validateV3(contentVersion==='1.1'?'content-manifest-1.1.schema.json':'content-manifest.schema.json',manifest);
  const ids=new Set<string>(),paths=new Set<string>(),entries:ContentEntry[]=[];
  for(const item of manifest.entries){
   if(ids.has(item.id)||paths.has(item.path))throw invalid('Повторяются ID или пути записей пакета.');ids.add(item.id);paths.add(item.path);
-  const value=await json(item.path);validateV3(item.kind==='curriculum_plan'?'curriculum-plan.schema.json':'content-entity.schema.json',value);
+  const value=await json(item.path);validateV3(item.kind==='curriculum_plan'?'curriculum-plan.schema.json':contentVersion==='1.1'?'content-entity-1.1.schema.json':'content-entity.schema.json',value);
   if(item.kind!=='curriculum_plan'&&(value.id!==item.id||value.kind!==item.kind))throw invalid('Запись не совпадает с манифестом.');
   const assets:Record<string,string>={};const pathsToRead=new Set<string>();
   function collect(node:any){if(Array.isArray(node)){for(const value of node)collect(value)}else if(node&&typeof node==='object'){for(const [key,value] of Object.entries(node)){if(key==='textPath'&&typeof value==='string')pathsToRead.add(value);else collect(value)}}}
@@ -68,7 +68,7 @@ export async function readV3Content(bytes:Buffer):Promise<{manifest:any;entries:
 }
 
 /** Both result transports use the same report schema and preserve original bytes. */
-export async function readV3Result(bytes:Buffer):Promise<{report:any;raw:Buffer}> {
+export async function readV3Result(bytes:Buffer,version:'1.0'|'1.1'|null='1.0'):Promise<{report:any;raw:Buffer}> {
  if(!Buffer.isBuffer(bytes)||!bytes.length||bytes.length>8*1024*1024)throw invalid('Некорректный размер отчёта.');
  let raw=bytes;
  if(bytes.length>=4&&bytes.readUInt32LE(0)===0x04034b50){
@@ -78,5 +78,5 @@ export async function readV3Result(bytes:Buffer):Promise<{report:any;raw:Buffer}
  }
  if(raw.length>4_000_000)throw invalid('Размер отчёта превышает 4 МБ.');
  let report:any;try{report=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw))}catch{throw invalid('Отчёт должен быть корректным JSON в UTF-8.')}
- validateV3('report.schema.json',report);return {report,raw};
+ if(version!==null)validateV3(version==='1.0'?'report.schema.json':'report-1.1.schema.json',report);return {report,raw};
 }

@@ -23,6 +23,7 @@ import {previewV3Content,importV3Content,publishV3Content,publishAllV3Content,ex
 import {readV3Graph} from './repositories/v3-graph';
 import {createV3Session,readV3Session,readV3StudentPlan,readV3StudentCourse,readV3StudentOverview,readV3ExamBanks} from './repositories/v3-sessions';
 import {submitV3Result} from './repositories/v3-reports';
+import {submitV3Homework} from './repositories/v3-homework';
 import {addV3Decision,listV3Notifications,readV3Notification} from './repositories/v3-mentor';
 
 /** Mount only after a trusted authentication middleware sets req.identity. */
@@ -67,8 +68,9 @@ export function createCourseRouter(pool:Pool):Router {
  router.post('/courses/:courseId/content-v3/import',handler((db,actor,req)=>importV3Content(db,actor,requireId(req.params.courseId),req.body?.zipBase64,req.body?.expected,true)));
  router.post('/courses/:courseId/content-v3/publish-all',handler((db,actor,req)=>publishAllV3Content(db,actor,requireId(req.params.courseId))));
  router.post('/courses/:courseId/content-v3/:id/publish',handler((db,actor,req)=>publishV3Content(db,actor,requireId(req.params.courseId),requireV3Id(req.params.id),req.body?.revision)));
- router.get('/courses/:courseId/content-v3/export',async(req:any,res)=>{let db:PoolClient|undefined;try{const actor=requireId(req.identity?.id),courseId=requireId(req.params.courseId);db=await pool.connect();const archive=await exportV3Content(db,actor,courseId);res.setHeader('Content-Type','application/zip');res.setHeader('Content-Disposition','attachment; filename="rozephyr-content.zip"');return res.send(archive)}catch(error:any){if(error instanceof AccessDenied)return res.sendStatus(403);if(error?.code==='INVALID_INPUT')return res.status(400).json({error:error.message});return res.sendStatus(500)}finally{db?.release()}});
+ router.get('/courses/:courseId/content-v3/export',async(req:any,res)=>{let db:PoolClient|undefined;try{const actor=requireId(req.identity?.id),courseId=requireId(req.params.courseId);db=await pool.connect();const archive=await exportV3Content(db,actor,courseId,req.query?.formatVersion);res.setHeader('Content-Type','application/zip');res.setHeader('Content-Disposition','attachment; filename="rozephyr-content.zip"');return res.send(archive)}catch(error:any){if(error instanceof AccessDenied)return res.sendStatus(403);if(error?.code==='INVALID_INPUT')return res.status(400).json({error:error.message});return res.sendStatus(500)}finally{db?.release()}});
  router.post('/courses/:courseId/sessions-v3',handler((db,actor,req)=>createV3Session(db,actor,requireId(req.params.courseId),requireV3Id(req.body?.itemId),requireV3Id(req.body?.regulationId))));
+ router.post('/courses/:courseId/items-v3/:sourceItemId/homework/:homeworkId/submission',handler((db,actor,req)=>submitV3Homework(db,actor,requireId(req.params.courseId),requireV3Id(req.params.sourceItemId),requireV3Id(req.params.homeworkId),req.body?.answer)));
  router.get('/courses/:courseId/students/:studentId/plan-v3',handler((db,actor,req)=>readV3StudentPlan(db,actor,requireId(req.params.courseId),requireId(req.params.studentId))));
  router.get('/courses/:courseId/students/:studentId/course-v3',handler((db,actor,req)=>readV3StudentCourse(db,actor,requireId(req.params.courseId),requireId(req.params.studentId))));
  router.get('/courses/:courseId/students/:studentId/overview-v3',handler((db,actor,req)=>readV3StudentOverview(db,actor,requireId(req.params.courseId),requireId(req.params.studentId))));

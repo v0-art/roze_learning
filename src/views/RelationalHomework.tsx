@@ -19,7 +19,7 @@ export function RelationalHomework({courseId,studentId,mentor,refresh,onChange}:
  async function send(item:Homework){setBusy(item.id);setError('');setNotice('');try{await relationalRequest(`${base}/homework/${part(item.id)}/submit`,{answer:answers[item.id]||''});setNotice('Ответ сохранён.');setAnswers(current=>({...current,[item.id]:''}));onChange()}catch(e){setError(e instanceof Error?e.message:'Не удалось отправить ответ.')}finally{setBusy('')}}
  async function review(item:Homework,status:'verified'|'needs_revision'){setBusy(item.id);setError('');setNotice('');try{await relationalRequest(`${base}/students/${part(studentId)}/homework/${part(item.id)}/review`,{status,feedback:feedback[item.id]||''});setNotice('Решение сохранено.');setFeedback(current=>({...current,[item.id]:''}));onChange()}catch(e){setError(e instanceof Error?e.message:'Не удалось сохранить решение.')}finally{setBusy('')}}
  if(!studentId)return <p className="text-slate-400">Выберите ученика, чтобы открыть журнал домашних заданий.</p>;
- if(v3)return <V3Homework overview={v3}/>;
+ if(v3)return <V3Homework overview={v3} courseId={courseId} mentor={mentor} onChange={onChange}/>;
  return <div className="space-y-4"><div><h2 className="text-2xl font-semibold">Домашние задания</h2><p className="mt-2 text-sm text-slate-400">Задания сгруппированы по модулям, темам и занятиям.</p></div>
   {error&&<p role="alert" className="text-rose-300">{error}</p>}{notice&&<p role="status" className="text-sky-300">{notice}</p>}
   {!groups.length&&!error&&<p className="rounded-xl border border-violet-300/15 p-5 text-slate-400">Домашних заданий пока нет.</p>}
