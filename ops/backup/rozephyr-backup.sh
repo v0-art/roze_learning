@@ -35,36 +35,34 @@ free_kb=$(df -Pk "$backup_dir" | awk 'NR==2 {print $4}')
 
 collect_invariants() {
   local target_db=$1
-  local base_metrics has_v3_sub has_v3_rev sub_cnt rev_cnt
-  base_metrics=$(docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U "$db_user" -d "$target_db" -At <<'SQL'
+  local raw
+  raw=$(docker exec -i "$container" psql -X -q -v ON_ERROR_STOP=1 -U "$db_user" -d "$target_db" -At <<'SQL'
 SET default_transaction_read_only = on;
-SELECT 'migrations=' || count(*) || ':' || COALESCE(md5(string_agg(name || '=' || checksum, ',' ORDER BY name)), 'empty') FROM relational_schema_migrations;
-SELECT 'accounts=' || count(*) FROM platform_accounts;
-SELECT 'courses=' || count(*) FROM courses;
-SELECT 'v3_entities=' || count(*) FROM v3_content_entities;
-SELECT 'v3_revisions=' || count(*) FROM v3_content_revisions;
-SELECT 'v3_sessions=' || count(*) || ':' || COALESCE(md5(string_agg(id || '=' || encode(package_sha256, 'hex'), ',' ORDER BY id)), 'empty') FROM v3_sessions;
-SELECT 'v3_reports=' || count(*) || ':' || COALESCE(md5(string_agg(session_id || '=' || encode(report_sha256, 'hex'), ',' ORDER BY session_id)), 'empty') FROM v3_reports;
-SELECT 'v3_homework=' || count(*) FROM v3_homework;
-SELECT 'v3_gaps=' || count(*) FROM v3_knowledge_gaps;
-SELECT 'v3_rechecks=' || count(*) FROM v3_rechecks;
-SELECT 'lesson_attempts=' || count(*) FROM lesson_attempts;
-SELECT 'homework_submissions=' || count(*) FROM homework_submissions;
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT 'migrations=' || count(*) || ':' || COALESCE(encode(sha256(convert_to(string_agg(name || '=' || checksum, ',' ORDER BY name), 'UTF8')), 'hex'), 'empty')
+FROM public.relational_schema_migrations;
+SELECT format(
+  'SELECT %L || ''='' || count(*) || '':'' || encode(sha256(convert_to(string_agg(row_sha, '','' ORDER BY row_sha), ''UTF8'')), ''hex'') FROM (SELECT encode(sha256(convert_to((%s)::text, ''UTF8'')), ''hex'') AS row_sha FROM public.%I AS t) s HAVING count(*) > 0;',
+  tablename,
+  CASE tablename
+    WHEN 'v3_homework' THEN 'CASE WHEN to_jsonb(t)->>''source_session_id'' IS NULL THEN to_jsonb(t) - ''source_session_id'' ELSE to_jsonb(t) END'
+    WHEN 'v3_sessions' THEN 'CASE WHEN to_jsonb(t)->>''contract_version'' = ''1.0'' THEN to_jsonb(t) - ''contract_version'' ELSE to_jsonb(t) END'
+    WHEN 'v3_content_revisions' THEN 'CASE WHEN to_jsonb(t)->>''content_contract_version'' = ''1.0'' THEN to_jsonb(t) - ''content_contract_version'' ELSE to_jsonb(t) END'
+    ELSE 'to_jsonb(t)'
+  END,
+  tablename
+)
+FROM pg_tables
+WHERE schemaname = 'public'
+  AND tablename <> 'relational_schema_migrations'
+ORDER BY tablename \gexec
+SELECT 'invariant_sentinel=ok';
+COMMIT;
 SQL
-  )
-  has_v3_sub=$(docker exec "$container" psql -X -v ON_ERROR_STOP=1 -U "$db_user" -d "$target_db" -Atc "SELECT to_regclass('public.v3_homework_submissions') IS NOT NULL;")
-  if [[ "$has_v3_sub" == "t" ]]; then
-    sub_cnt=$(docker exec "$container" psql -X -v ON_ERROR_STOP=1 -U "$db_user" -d "$target_db" -Atc "SET default_transaction_read_only = on; SELECT count(*) FROM v3_homework_submissions;" | tail -n 1)
-  else
-    sub_cnt=0
-  fi
-  has_v3_rev=$(docker exec "$container" psql -X -v ON_ERROR_STOP=1 -U "$db_user" -d "$target_db" -Atc "SELECT to_regclass('public.v3_homework_reviews') IS NOT NULL;")
-  if [[ "$has_v3_rev" == "t" ]]; then
-    rev_cnt=$(docker exec "$container" psql -X -v ON_ERROR_STOP=1 -U "$db_user" -d "$target_db" -Atc "SET default_transaction_read_only = on; SELECT count(*) FROM v3_homework_reviews;" | tail -n 1)
-  else
-    rev_cnt=0
-  fi
-  printf '%s\nv3_homework_submissions=%s\nv3_homework_reviews=%s\n' "$base_metrics" "$sub_cnt" "$rev_cnt" | grep -v '^SET$'
+  ) || return 1
+  printf '%s\n' "$raw" | grep -q '^migrations=[0-9]\+:' || return 1
+  printf '%s\n' "$raw" | grep -q '^invariant_sentinel=ok$' || return 1
+  printf '%s\n' "$raw"
 }
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)

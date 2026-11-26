@@ -8,7 +8,7 @@ import {spawnSync} from 'node:child_process';
 test('deployment failure rehearsal proves automatic Case A rollback before writes and Case B data protection after writes',{timeout:45000},()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'roze-release-failure-'));
  try{
-  const scenarios=['backup','migration','application','preopen','health_prewrite','case_b_postwrite'] as const;
+  const scenarios=['backup','migration','application','preopen','health_prewrite','case_b_postwrite','case_b_inplace_update','case_b_invariant_unavailable'] as const;
   for(const scenario of scenarios){
    const dir=path.join(root,scenario),bin=path.join(dir,'bin'),base=path.join(dir,'server'),source=path.join(dir,'source'),backupDir=path.join(dir,'relbackups'),stateDir=path.join(dir,'state'),log=path.join(dir,'calls');
    const prevRev='3'.repeat(40),rev='b'.repeat(40);
@@ -31,9 +31,9 @@ printf 'synthetic-dump' > "$out"
 sha=$(sha256sum "$out" | awk '{print $1}')
 printf '%s  %s\\n' "$sha" "$(basename "$out")" > "$out.sha256"
 if echo "\${ROZEPHYR_RELEASE_LABEL:-}" | grep -q '^caseb-incident'; then
-  printf 'migrations=27:new\\naccounts=6\\ncourses=1\\nv3_sessions=3:s\\nv3_reports=2:postwrite\\nv3_homework_submissions=1\\nv3_homework_reviews=0\\n' > "$out.invariants"
+  printf 'migrations=27:new\\nplatform_accounts=6:updated_row_hash\\ncourses=1:c\\nv3_sessions=3:s\\nv3_reports=1:pre\\ninvariant_sentinel=ok\\n' > "$out.invariants"
 else
-  printf 'migrations=24:old\\naccounts=6\\ncourses=1\\nv3_sessions=3:s\\nv3_reports=1:pre\\nv3_homework_submissions=0\\nv3_homework_reviews=0\\n' > "$out.invariants"
+  printf 'migrations=24:old\\nplatform_accounts=6:orig_row_hash\\ncourses=1:c\\nv3_sessions=3:s\\nv3_reports=1:pre\\ninvariant_sentinel=ok\\n' > "$out.invariants"
 fi
 printf 'Release backup created and restored successfully: %s sha256=%s\\n' "$out" "$sha"
 `,{mode:0o700});
@@ -60,6 +60,10 @@ case "$1" in
       elif echo "$*" | grep -q ' proxy$'; then
         if [ "$TEST_CASE" = "case_b_postwrite" ]; then
           touch "$STATE_DIR/postwrite_occurred"
+        elif [ "$TEST_CASE" = "case_b_inplace_update" ]; then
+          touch "$STATE_DIR/inplace_update_occurred"
+        elif [ "$TEST_CASE" = "case_b_invariant_unavailable" ]; then
+          touch "$STATE_DIR/invariant_broken"
         fi
       fi
     else
@@ -79,7 +83,7 @@ case "$1" in
       else
         if [ "$TEST_CASE" = "health_prewrite" ] && [ ! -f "$STATE_DIR/old_app_restored" ]; then
           echo 502 > "$STATE_DIR/http_mode"
-        elif [ "$TEST_CASE" = "case_b_postwrite" ]; then
+        elif [ "$TEST_CASE" = "case_b_postwrite" ] || [ "$TEST_CASE" = "case_b_inplace_update" ] || [ "$TEST_CASE" = "case_b_invariant_unavailable" ]; then
           echo 502 > "$STATE_DIR/http_mode"
         else
           echo 200 > "$STATE_DIR/http_mode"
@@ -101,20 +105,19 @@ case "$1" in
         echo 0
       elif echo "$cmd" | grep -q "026_v3_homework_submissions.sql"; then
         echo 3
-      elif echo "$cmd" | grep -q "to_regclass"; then
-        if [ -f "$STATE_DIR/migrated_28" ]; then echo t; else echo f; fi
-      elif echo "$cmd" | grep -Fq "SELECT count(*) FROM v3_homework_submissions"; then
-        if [ -f "$STATE_DIR/postwrite_occurred" ]; then echo 1; else echo 0; fi
-      elif echo "$cmd" | grep -Fq "SELECT count(*) FROM v3_homework_reviews"; then
-        echo 0
       else
         cat >/dev/null || true
-        if [ -f "$STATE_DIR/postwrite_occurred" ]; then
-          printf 'migrations=27:new\\naccounts=6\\ncourses=1\\nv3_sessions=3:s\\nv3_reports=2:postwrite\\n'
+        if [ -f "$STATE_DIR/invariant_broken" ]; then
+          exit 19
+        elif [ -f "$STATE_DIR/postwrite_occurred" ]; then
+          printf 'migrations=27:new\\nplatform_accounts=6:orig_row_hash\\ncourses=1:c\\nv3_sessions=3:s\\nv3_reports=2:postwrite\\ninvariant_sentinel=ok\\n'
+        elif [ -f "$STATE_DIR/inplace_update_occurred" ]; then
+          # Row counts identical (6, 1, 3, 1), only existing row content hash changed!
+          printf 'migrations=27:new\\nplatform_accounts=6:updated_row_hash\\ncourses=1:c\\nv3_sessions=3:s\\nv3_reports=1:pre\\ninvariant_sentinel=ok\\n'
         elif [ -f "$STATE_DIR/migrated_28" ]; then
-          printf 'migrations=27:new\\naccounts=6\\ncourses=1\\nv3_sessions=3:s\\nv3_reports=1:pre\\n'
+          printf 'migrations=27:new\\nplatform_accounts=6:orig_row_hash\\ncourses=1:c\\nv3_sessions=3:s\\nv3_reports=1:pre\\ninvariant_sentinel=ok\\n'
         else
-          printf 'migrations=24:old\\naccounts=6\\ncourses=1\\nv3_sessions=3:s\\nv3_reports=1:pre\\n'
+          printf 'migrations=24:old\\nplatform_accounts=6:orig_row_hash\\ncourses=1:c\\nv3_sessions=3:s\\nv3_reports=1:pre\\ninvariant_sentinel=ok\\n'
         fi
       fi
     elif [ "$container" = "rozephyr-app-1" ]; then
@@ -157,11 +160,14 @@ printf '{"status":"ok","storage":"relational"}'
    assert.equal(fs.readlinkSync(path.join(base,'current')),path.join(base,'releases',prevRev));
 
    const calls=fs.readFileSync(log,'utf8');
-   if(scenario==='case_b_postwrite'){
-    assert.match(result.stderr,/CRITICAL \(Case B\): Post-backup database data changes detected/);
-    assert.equal(fs.existsSync(path.join(stateDir,'db_renamed')),false,'Case B must NEVER overwrite DB with pre-release dump');
-    assert.equal(fs.readFileSync(path.join(stateDir,'http_mode'),'utf8').trim(),'503','Case B must keep 503 maintenance active');
-    assert.match(calls,/backup label=caseb-incident-/,'Case B must capture post-incident backup');
+   if(scenario.startsWith('case_b_')){
+    assert.match(result.stderr,/CRITICAL \(Case B\): Post-backup database data changes detected \(or invariant check unavailable\)/);
+    assert.equal(fs.existsSync(path.join(stateDir,'db_renamed')),false,`Case B (${scenario}) must NEVER overwrite DB with pre-release dump`);
+    assert.equal(fs.readFileSync(path.join(stateDir,'http_mode'),'utf8').trim(),'503',`Case B (${scenario}) must keep 503 maintenance active`);
+    // Prove TOCTOU ordering: proxy 503 + docker stop app ran BEFORE final invariant inspection in on_exit
+    const lastStopIdx=calls.lastIndexOf('docker stop --time 30 rozephyr-app-1');
+    const caseBBackupIdx=calls.indexOf('backup label=caseb-incident-');
+    assert.ok(lastStopIdx>0 && caseBBackupIdx>lastStopIdx,'Traffic shield and app stop must precede Case B decision and snapshot');
    }else{
     assert.match(result.stderr,/Case A rollback completed/);
     assert.equal(fs.existsSync(path.join(stateDir,'old_app_restored')),true,`Old app must be restored for ${scenario}`);

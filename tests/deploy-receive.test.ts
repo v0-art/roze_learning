@@ -34,7 +34,7 @@ payload="verified-dump-content"
 printf '%s' "$payload" > "$out"
 sha=$(sha256sum "$out" | awk '{print $1}')
 printf '%s  %s\\n' "$sha" "$(basename "$out")" > "$out.sha256"
-printf 'migrations=24:old\\naccounts=6\\ncourses=1\\nv3_sessions=3:sesshash\\nv3_reports=1:rephash\\nv3_homework_submissions=0\\nv3_homework_reviews=0\\n' > "$out.invariants"
+printf 'migrations=24:old\\nplatform_accounts=6:accsha\\ncourses=1:csha\\nv3_sessions=3:sesshash\\nv3_reports=1:rephash\\ninvariant_sentinel=ok\\n' > "$out.invariants"
 printf 'Release backup created and restored successfully: %s sha256=%s\\n' "$out" "$sha"
 `,{mode:0o700});
 
@@ -78,18 +78,12 @@ case "$1" in
         echo 0
       elif echo "$*" | grep -q "026_v3_homework_submissions.sql"; then
         echo 3
-      elif echo "$*" | grep -q "to_regclass"; then
-        if [ -f "$STATE_DIR/migrated" ]; then echo t; else echo f; fi
-      elif echo "$*" | grep -q "v3_homework_submissions"; then
-        echo 0
-      elif echo "$*" | grep -q "v3_homework_reviews"; then
-        echo 0
       else
         cat >/dev/null || true
         if [ -f "$STATE_DIR/migrated" ]; then
-          printf 'migrations=27:new\\naccounts=6\\ncourses=1\\nv3_sessions=3:sesshash\\nv3_reports=1:rephash\\n'
+          printf 'migrations=27:new\\nplatform_accounts=6:accsha\\ncourses=1:csha\\nv3_sessions=3:sesshash\\nv3_reports=1:rephash\\ninvariant_sentinel=ok\\n'
         else
-          printf 'migrations=24:old\\naccounts=6\\ncourses=1\\nv3_sessions=3:sesshash\\nv3_reports=1:rephash\\n'
+          printf 'migrations=24:old\\nplatform_accounts=6:accsha\\ncourses=1:csha\\nv3_sessions=3:sesshash\\nv3_reports=1:rephash\\ninvariant_sentinel=ok\\n'
         fi
       fi
     elif [ "$container" = "rozephyr-app-1" ]; then

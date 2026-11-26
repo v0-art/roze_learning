@@ -49,9 +49,9 @@ case "$1" in
             prev="$arg"
           done
           if [ "$ROZ_MISMATCH" = "1" ] && echo "$db" | grep -q '^rozephyr_verify_'; then
-            printf 'migrations=24:abc\\naccounts=999\\ncourses=1\\n'
+            printf 'migrations=24:abc\\nplatform_accounts=999:bad\\ninvariant_sentinel=ok\\n'
           else
-            printf 'migrations=24:abc\\naccounts=6\\ncourses=1\\n'
+            printf 'migrations=24:abc\\nplatform_accounts=6:good\\ninvariant_sentinel=ok\\n'
           fi
           exit 0 ;;
       esac
@@ -60,8 +60,6 @@ case "$1" in
       case "$cmd" in
         pg_dump) printf '%s' '${payload}' ;;
         createdb|dropdb) exit 0 ;;
-        psql)
-          if echo "$*" | grep -q 'to_regclass'; then echo f; else echo 0; fi ;;
         *) exit 22 ;;
       esac
     fi ;;
@@ -80,7 +78,7 @@ esac
   const dumpPath=path.join(dir,dumps[0]);
   assert.equal(fs.readFileSync(dumpPath,'utf8'),payload);
   assert.match(fs.readFileSync(`${dumpPath}.sha256`,'utf8'),new RegExp(`^${expectedSha}  ${dumps[0]}\\n$`));
-  assert.match(fs.readFileSync(`${dumpPath}.invariants`,'utf8'),/accounts=6/);
+  assert.match(fs.readFileSync(`${dumpPath}.invariants`,'utf8'),/platform_accounts=6:good/);
 
   const bad=spawnSync('bash',['ops/backup/rozephyr-backup.sh'],{cwd:process.cwd(),encoding:'utf8',env:{...envBase,ROZ_MISMATCH:'1',ROZEPHYR_RELEASE_LABEL:'mismatch-case'}});
   assert.notEqual(bad.status,0);

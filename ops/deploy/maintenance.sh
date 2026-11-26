@@ -27,36 +27,34 @@ timer_marker="$base/.timer-paused-by-maintenance"
 
 collect_invariants() {
   local target_db=$1
-  local base_metrics has_v3_sub has_v3_rev sub_cnt rev_cnt
-  base_metrics=$(docker exec -i "$postgres_container" psql -X -v ON_ERROR_STOP=1 -U "$db_user" -d "$target_db" -At <<'SQL'
+  local raw
+  raw=$(docker exec -i "$postgres_container" psql -X -q -v ON_ERROR_STOP=1 -U "$db_user" -d "$target_db" -At <<'SQL'
 SET default_transaction_read_only = on;
-SELECT 'migrations=' || count(*) || ':' || COALESCE(md5(string_agg(name || '=' || checksum, ',' ORDER BY name)), 'empty') FROM relational_schema_migrations;
-SELECT 'accounts=' || count(*) FROM platform_accounts;
-SELECT 'courses=' || count(*) FROM courses;
-SELECT 'v3_entities=' || count(*) FROM v3_content_entities;
-SELECT 'v3_revisions=' || count(*) FROM v3_content_revisions;
-SELECT 'v3_sessions=' || count(*) || ':' || COALESCE(md5(string_agg(id || '=' || encode(package_sha256, 'hex'), ',' ORDER BY id)), 'empty') FROM v3_sessions;
-SELECT 'v3_reports=' || count(*) || ':' || COALESCE(md5(string_agg(session_id || '=' || encode(report_sha256, 'hex'), ',' ORDER BY session_id)), 'empty') FROM v3_reports;
-SELECT 'v3_homework=' || count(*) FROM v3_homework;
-SELECT 'v3_gaps=' || count(*) FROM v3_knowledge_gaps;
-SELECT 'v3_rechecks=' || count(*) FROM v3_rechecks;
-SELECT 'lesson_attempts=' || count(*) FROM lesson_attempts;
-SELECT 'homework_submissions=' || count(*) FROM homework_submissions;
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT 'migrations=' || count(*) || ':' || COALESCE(encode(sha256(convert_to(string_agg(name || '=' || checksum, ',' ORDER BY name), 'UTF8')), 'hex'), 'empty')
+FROM public.relational_schema_migrations;
+SELECT format(
+  'SELECT %L || ''='' || count(*) || '':'' || encode(sha256(convert_to(string_agg(row_sha, '','' ORDER BY row_sha), ''UTF8'')), ''hex'') FROM (SELECT encode(sha256(convert_to((%s)::text, ''UTF8'')), ''hex'') AS row_sha FROM public.%I AS t) s HAVING count(*) > 0;',
+  tablename,
+  CASE tablename
+    WHEN 'v3_homework' THEN 'CASE WHEN to_jsonb(t)->>''source_session_id'' IS NULL THEN to_jsonb(t) - ''source_session_id'' ELSE to_jsonb(t) END'
+    WHEN 'v3_sessions' THEN 'CASE WHEN to_jsonb(t)->>''contract_version'' = ''1.0'' THEN to_jsonb(t) - ''contract_version'' ELSE to_jsonb(t) END'
+    WHEN 'v3_content_revisions' THEN 'CASE WHEN to_jsonb(t)->>''content_contract_version'' = ''1.0'' THEN to_jsonb(t) - ''content_contract_version'' ELSE to_jsonb(t) END'
+    ELSE 'to_jsonb(t)'
+  END,
+  tablename
+)
+FROM pg_tables
+WHERE schemaname = 'public'
+  AND tablename <> 'relational_schema_migrations'
+ORDER BY tablename \gexec
+SELECT 'invariant_sentinel=ok';
+COMMIT;
 SQL
-  )
-  has_v3_sub=$(docker exec "$postgres_container" psql -X -v ON_ERROR_STOP=1 -U "$db_user" -d "$target_db" -Atc "SELECT to_regclass('public.v3_homework_submissions') IS NOT NULL;")
-  if [[ "$has_v3_sub" == "t" ]]; then
-    sub_cnt=$(docker exec "$postgres_container" psql -X -v ON_ERROR_STOP=1 -U "$db_user" -d "$target_db" -Atc "SET default_transaction_read_only = on; SELECT count(*) FROM v3_homework_submissions;" | tail -n 1)
-  else
-    sub_cnt=0
-  fi
-  has_v3_rev=$(docker exec "$postgres_container" psql -X -v ON_ERROR_STOP=1 -U "$db_user" -d "$target_db" -Atc "SELECT to_regclass('public.v3_homework_reviews') IS NOT NULL;")
-  if [[ "$has_v3_rev" == "t" ]]; then
-    rev_cnt=$(docker exec "$postgres_container" psql -X -v ON_ERROR_STOP=1 -U "$db_user" -d "$target_db" -Atc "SET default_transaction_read_only = on; SELECT count(*) FROM v3_homework_reviews;" | tail -n 1)
-  else
-    rev_cnt=0
-  fi
-  printf '%s\nv3_homework_submissions=%s\nv3_homework_reviews=%s\n' "$base_metrics" "$sub_cnt" "$rev_cnt" | grep -v '^SET$'
+  ) || return 1
+  printf '%s\n' "$raw" | grep -q '^migrations=[0-9]\+:' || return 1
+  printf '%s\n' "$raw" | grep -q '^invariant_sentinel=ok$' || return 1
+  printf '%s\n' "$raw"
 }
 
 enable_shield() {
@@ -138,6 +136,12 @@ if [[ "$action" == unfreeze ]]; then
   current_release=$(readlink -f "$base/current")
   current_rev=$(basename "$current_release")
   current_img="rozephyr-cd:$current_rev"
+  db_migs=$(docker exec "$postgres_container" psql -X -q -v ON_ERROR_STOP=1 -U "$db_user" -d "$db_name" -Atc "SET default_transaction_read_only = on; SELECT count(*) FROM relational_schema_migrations;")
+  img_migs=$(docker run --rm --entrypoint sh "$current_img" -c 'ls -1 /app/db/[0-9][0-9][0-9]_*.sql | grep -v "/001_initial\.sql$" | wc -l' | tr -d '[:space:]')
+  if [[ "$db_migs" =~ ^[0-9]+$ && "$img_migs" =~ ^[0-9]+$ ]] && (( db_migs > img_migs )); then
+    echo "REFUSED: Database has $db_migs applied migrations, whereas current release $current_rev supports only $img_migs. Deploy a verified fix-forward release instead of unfreezing an older image." >&2
+    exit 2
+  fi
   ROZEPHYR_RELEASE_IMAGE="$current_img" docker compose -p "$project" --env-file "$env_file" -f "$current_release/compose.vps.yaml" -f "$current_release/.compose-cd.yaml" up -d --no-build --no-deps --wait --wait-timeout 120 app
   ROZEPHYR_RELEASE_IMAGE="$current_img" docker compose -p "$project" --env-file "$env_file" -f "$current_release/compose.vps.yaml" -f "$current_release/.compose-cd.yaml" up -d --no-build --wait --wait-timeout 60 proxy
   docker exec "$proxy_container" sh -c 'rm -f /tmp/Caddyfile.maintenance && caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile'
@@ -154,14 +158,18 @@ fi
 if [[ "$action" == restore-preopen ]]; then
   dump_path=${2:-}
   [[ -n "$dump_path" && -f "$dump_path" && -f "$dump_path.sha256" && -f "$dump_path.invariants" ]] || { echo 'Specify a verified release dump with .sha256 and .invariants.' >&2; exit 1; }
+  grep -q '^invariant_sentinel=ok$' "$dump_path.invariants" || { echo 'Release dump invariants file is incomplete.' >&2; exit 1; }
   (cd "$(dirname "$dump_path")" && sha256sum -c "$(basename "$dump_path.sha256")" >/dev/null)
 
-  enable_shield
+  if ! enable_shield >/dev/null 2>&1; then
+    docker stop --time 10 "$proxy_container" >/dev/null 2>&1 || true
+  fi
   drain_connections
 
   expected_data=$(grep -v '^migrations=' "$dump_path.invariants")
-  actual_data=$(collect_invariants "$db_name" | grep -v '^migrations=')
-  if [[ "$expected_data" != "$actual_data" ]]; then
+  raw_live=$(collect_invariants "$db_name") || { echo 'REFUSED (Case B): Could not read live database invariants; refusing destructive restore.' >&2; exit 2; }
+  actual_data=$(printf '%s\n' "$raw_live" | grep -v '^migrations=')
+  if [[ -z "$expected_data" || -z "$actual_data" || "$expected_data" != "$actual_data" ]]; then
     echo 'REFUSED (Case B): Database contains post-backup changes. Overwriting with a pre-release dump is forbidden; run freeze and follow fix-forward.' >&2
     exit 2
   fi
