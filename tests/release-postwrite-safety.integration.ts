@@ -295,6 +295,13 @@ esac
       {name: 'session_logout_revoke', sql: 'UPDATE account_sessions SET revoked_at=now();'},
       {name: 'entity_publish_update', sql: "UPDATE v3_content_entities SET published_revision=1 WHERE course_id='c' AND id='L1';"},
       {name: 'homework_status_update', sql: "UPDATE v3_homework SET status='checked' WHERE course_id='c' AND student_id='s' AND id='HW1';"},
+      // Explicitly verify the 3 normalized migration-default columns never hide user/mentor changes:
+      {name: 'norm_homework_source_session_set', sql: "UPDATE v3_homework SET source_session_id='S1' WHERE course_id='c' AND student_id='s' AND id='HW1';"},
+      {name: 'norm_homework_source_session_clear', sql: "UPDATE v3_homework SET source_session_id=NULL WHERE course_id='c' AND student_id='s' AND id='HW1';"},
+      {name: 'norm_session_contract_version_11', sql: "UPDATE v3_sessions SET contract_version='1.1' WHERE id='S1';"},
+      {name: 'norm_session_contract_version_10', sql: "UPDATE v3_sessions SET contract_version='1.0' WHERE id='S1';"},
+      {name: 'norm_revision_contract_version_11', sql: "UPDATE v3_content_revisions SET content_contract_version='1.1' WHERE course_id='c' AND entity_id='L1' AND revision=1;"},
+      {name: 'norm_revision_insert_default_10', sql: `INSERT INTO v3_content_revisions(course_id,entity_id,revision,kind,content,content_sha256,author_id,content_contract_version) VALUES('c','L1',2,'lesson','{}',decode('${contentHashHex}','hex'),'m','1.0');`},
     ];
 
     for (const mut of moreInplaceMutations) {

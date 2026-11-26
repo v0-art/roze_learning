@@ -15,10 +15,10 @@
   3. `db/028_v3_content_contract_version.sql`
   *(Итого в `relational_schema_migrations`: 24 → 27 записей; миграции `002–025` неизменны.)*
 - **Экспериментальный флаг `NEXUS_EXPERIMENTAL_HOMEWORK_GATE`:** **не включается** (остаётся не заданным / выключенным).
-- **Эксплуатационные скрипты на VPS (`/opt/rozephyr/ops/`):**
-  - `/opt/rozephyr/ops/rozephyr-backup.sh` (источник: `ops/backup/rozephyr-backup.sh`)
-  - `/opt/rozephyr/ops/deploy-receive.sh` (источник: `ops/deploy/receive.sh`)
-  - `/opt/rozephyr/ops/maintenance.sh` (источник: `ops/deploy/maintenance.sh`)
+- **Эксплуатационные скрипты на VPS (`/opt/rozephyr/ops/`) и их эталонные SHA-256 из Git:**
+  - `/opt/rozephyr/ops/rozephyr-backup.sh` (источник: `ops/backup/rozephyr-backup.sh`, SHA-256: `227c0c38a49834582193af09e07bc3e776dfcedb2636c2b6476951b15ab072c7`)
+  - `/opt/rozephyr/ops/deploy-receive.sh` (источник: `ops/deploy/receive.sh`, SHA-256: `fa9a7d91f51ac54b5f6ad2803784afd0316d32fb97469260e617b962043b74c0`)
+  - `/opt/rozephyr/ops/maintenance.sh` (источник: `ops/deploy/maintenance.sh`, SHA-256: `e216cd6ea214c9356dff66cf108b28a05bf65cbc768a8b2a39a1fc90b459b96f`)
 
 ---
 
@@ -82,26 +82,79 @@ SQL
 
 ---
 
-## 4. Фаза 1 — Установка обновлённых эксплуатационных скриптов и контрольный снимок (требует разрешения владельца)
+## 4. Фаза 1 — Установка и проверка эксплуатационных скриптов без остановки приложения (требует разрешения владельца)
 
-Входящий архив GitHub Actions **не обновляет** скрипты в `/opt/rozephyr/ops/` автоматически — их необходимо установить до запуска CD.
+Входящий архив GitHub Actions **не обновляет** скрипты в `/opt/rozephyr/ops/` автоматически — их необходимо установить до запуска CD. В рамках Фазы 1 контейнеры приложения и PostgreSQL **не останавливаются**, миграции и резервное копирование **не запускаются**.
 
-1. С рабочей машины передайте три проверенных скрипта целевого коммита `RELEASE_SHA` на VPS и установите с правами `0700`:
+1. В среде с чистыми LF-потоками (Linux / WSL `bash`) передайте три скрипта из целевого `RELEASE_SHA`, проверьте `bash -n` и точные SHA-256 до замены рабочих файлов:
 
 ```sh
 RELEASE_SHA=$(git rev-parse HEAD)
-git show "$RELEASE_SHA:ops/backup/rozephyr-backup.sh" | ssh -o StrictHostKeyChecking=yes root@13.140.93.215 'umask 077 && cat > /opt/rozephyr/ops/rozephyr-backup.sh.new && bash -n /opt/rozephyr/ops/rozephyr-backup.sh.new && install -m 700 /opt/rozephyr/ops/rozephyr-backup.sh.new /opt/rozephyr/ops/rozephyr-backup.sh && rm -f /opt/rozephyr/ops/rozephyr-backup.sh.new'
 
-git show "$RELEASE_SHA:ops/deploy/receive.sh" | ssh -o StrictHostKeyChecking=yes root@13.140.93.215 'umask 077 && cp -a /opt/rozephyr/ops/deploy-receive.sh /opt/rozephyr/ops/deploy-receive.before-safe-rollback.sh && cat > /opt/rozephyr/ops/deploy-receive.sh.new && bash -n /opt/rozephyr/ops/deploy-receive.sh.new && install -m 700 /opt/rozephyr/ops/deploy-receive.sh.new /opt/rozephyr/ops/deploy-receive.sh && rm -f /opt/rozephyr/ops/deploy-receive.sh.new'
+git show "$RELEASE_SHA:ops/backup/rozephyr-backup.sh" | ssh -o StrictHostKeyChecking=yes root@13.140.93.215 '
+  set -euo pipefail; umask 077
+  install -d -m 700 /opt/rozephyr/ops /root/rozephyr-backups/releases /root/rozephyr-backups/incidents
+  cat > /opt/rozephyr/ops/rozephyr-backup.sh.new
+  bash -n /opt/rozephyr/ops/rozephyr-backup.sh.new
+  echo "227c0c38a49834582193af09e07bc3e776dfcedb2636c2b6476951b15ab072c7  /opt/rozephyr/ops/rozephyr-backup.sh.new" | sha256sum -c -
+  cp -a /opt/rozephyr/ops/rozephyr-backup.sh /opt/rozephyr/ops/rozephyr-backup.before-20261126.sh
+  install -m 700 /opt/rozephyr/ops/rozephyr-backup.sh.new /opt/rozephyr/ops/rozephyr-backup.sh
+  rm -f /opt/rozephyr/ops/rozephyr-backup.sh.new
+'
 
-git show "$RELEASE_SHA:ops/deploy/maintenance.sh" | ssh -o StrictHostKeyChecking=yes root@13.140.93.215 'umask 077 && cat > /opt/rozephyr/ops/maintenance.sh.new && bash -n /opt/rozephyr/ops/maintenance.sh.new && install -m 700 /opt/rozephyr/ops/maintenance.sh.new /opt/rozephyr/ops/maintenance.sh && rm -f /opt/rozephyr/ops/maintenance.sh.new'
+git show "$RELEASE_SHA:ops/deploy/receive.sh" | ssh -o StrictHostKeyChecking=yes root@13.140.93.215 '
+  set -euo pipefail; umask 077
+  cat > /opt/rozephyr/ops/deploy-receive.sh.new
+  bash -n /opt/rozephyr/ops/deploy-receive.sh.new
+  echo "fa9a7d91f51ac54b5f6ad2803784afd0316d32fb97469260e617b962043b74c0  /opt/rozephyr/ops/deploy-receive.sh.new" | sha256sum -c -
+  cp -a /opt/rozephyr/ops/deploy-receive.sh /opt/rozephyr/ops/deploy-receive.before-20261126.sh
+  install -m 700 /opt/rozephyr/ops/deploy-receive.sh.new /opt/rozephyr/ops/deploy-receive.sh
+  rm -f /opt/rozephyr/ops/deploy-receive.sh.new
+'
+
+git show "$RELEASE_SHA:ops/deploy/maintenance.sh" | ssh -o StrictHostKeyChecking=yes root@13.140.93.215 '
+  set -euo pipefail; umask 077
+  cat > /opt/rozephyr/ops/maintenance.sh.new
+  bash -n /opt/rozephyr/ops/maintenance.sh.new
+  echo "e216cd6ea214c9356dff66cf108b28a05bf65cbc768a8b2a39a1fc90b459b96f  /opt/rozephyr/ops/maintenance.sh.new" | sha256sum -c -
+  install -m 700 /opt/rozephyr/ops/maintenance.sh.new /opt/rozephyr/ops/maintenance.sh
+  rm -f /opt/rozephyr/ops/maintenance.sh.new
+'
 ```
 
-2. Проверьте контрольные суммы установленных файлов на VPS (`sha256sum /opt/rozephyr/ops/*.sh`) и статус через `/opt/rozephyr/ops/maintenance.sh status`.
+2. Выполните read-only проверку контрольных сумм и статуса без остановки приложения:
+
+```sh
+ssh -o BatchMode=yes -o StrictHostKeyChecking=yes root@13.140.93.215 '
+  set -euo pipefail
+  sha256sum /opt/rozephyr/ops/rozephyr-backup.sh /opt/rozephyr/ops/deploy-receive.sh /opt/rozephyr/ops/maintenance.sh
+  /opt/rozephyr/ops/maintenance.sh status
+'
+```
 
 ---
 
-## 5. Фаза 2 — Выполнение выпуска (требует разрешения владельца)
+## 5. Создание защищённого предрелизного backup (требует отдельного разрешения владельца)
+
+Создание релизной резервной копии **не входит в Фазу 1** и выполняется только по отдельному разрешению владельца:
+
+- **Вариант А (отдельный предварительный снимок до запуска CD):**
+  ```sh
+  ssh -o BatchMode=yes -o StrictHostKeyChecking=yes root@13.140.93.215 '
+    set -euo pipefail
+    ROZEPHYR_BACKUP_MODE=release \
+    ROZEPHYR_BACKUP_LOCK=/root/rozephyr-backups/daily/.backup.lock \
+    ROZEPHYR_RELEASE_LABEL=predeploy-3a69267 \
+    /opt/rozephyr/ops/rozephyr-backup.sh
+    ls -la /root/rozephyr-backups/releases/
+  '
+  ```
+  Команда сохраняет `release-<UTC>-predeploy-3a69267.dump`, `.sha256` и `.invariants` (`0600`) в `/root/rozephyr-backups/releases/` вне 13-дневной ротации, проверяет `pg_restore -l`, восстанавливает дамп во временную БД `rozephyr_verify_*`, сверяет полные построчные SHA-256 всех таблиц и удаляет временную БД.
+- **Вариант Б (согласованный снимок при остановленной записи внутри Фазы 2):** даже при наличии предварительного снимка Варианта А обработчик `/opt/rozephyr/ops/deploy-receive.sh` в Фазе 2 после включения `503` и остановки `rozephyr-app-1` создаёт финальный согласованный релизный снимок `release-<UTC>-<old>-to-<new>.dump`, гарантирующий отсутствие записей между backup и миграцией.
+
+---
+
+## 6. Фаза 2 — Production Deployment (требует отдельного разрешения владельца)
 
 ### Штатный запуск через GitHub Actions CD
 
@@ -130,7 +183,7 @@ Workflow `.github/workflows/deploy.yml`:
 
 ---
 
-## 6. Фаза 3 — Read-only проверки после переключения (Smoke Tests)
+## 7. Фаза 3 — Read-only проверки после переключения (Smoke Tests)
 
 Сразу после завершения `deploy $RELEASE_SHA` выполните безопасные read-only проверки без создания записей и без действий от имени реальных учеников:
 
@@ -160,14 +213,14 @@ SQL
 
 ---
 
-## 7. Политика аварийного восстановления (Recovery)
+## 8. Политика аварийного восстановления (Recovery)
 
 ### Случай А — Отказ ДО открытия пользовательской записи (или при отсутствии новых записей после backup)
 
 - Весь критический интервал (от начала обслуживания через backup, миграцию, запуск нового `app` и `preopen-verify` до переключения `proxy`) закрыт ответом `503` в Caddy.
 - При любой ошибке (включая этап после открытия `proxy`) обработчик `on_exit` в `deploy-receive.sh` **сначала** закрывает внешний трафик (`503` в Caddy либо остановка контейнера `proxy`) и завершает `rozephyr-app-1` со всеми клиентскими сессиями БД (`0` соединений в `pg_stat_activity`), исключая окно гонки TOCTOU, и **только на замороженной БД** сверяет полные построчные SHA-256 `.invariants` всех таблиц `public` (в режиме fail-closed: при невозможности подтвердить `0` соединений или прочитать `.invariants` автоматический откат БД блокируется).
 - Если данные всех таблиц идентичны предрелизному снимку, `deploy-receive.sh` автоматически восстанавливает предрелизный дамп в новую БД `rozephyr_rb_<stamp>`, сохраняет проблемную БД как `rozephyr_failed_<stamp>`, переименовывает базы, запускает `migrate` предыдущего релиза `3a69267` (восстанавливая права `roze_app` на схему `025`) и возвращает прежний `app` и `proxy` с проверкой `200` на `/api/health`.
-2. **Ручной запуск Случая А** (если требуется вручную вернуться к предрелизному снимку при гарантированном отсутствии новых записей — скрипт сам проверит `.invariants` и откажет с кодом `2`, если появились новые данные):
+- **Ручной запуск Случая А** (если требуется вручную вернуться к предрелизному снимку при гарантированном отсутствии новых записей — скрипт сам проверит `.invariants` и откажет с кодом `2`, если появились новые данные):
    ```sh
    /opt/rozephyr/ops/maintenance.sh restore-preopen /root/rozephyr-backups/releases/release-<STAMP>-<LABEL>.dump
    ```
