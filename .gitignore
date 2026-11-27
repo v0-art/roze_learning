@@ -35,6 +35,14 @@
 !/data/nexus_seed.json
 !/data/module_graph_v1.json
 /artifacts/
+/scripts/audit/
+/docs/AUDIT_*.md
+/docs/HW_*.md
+/docs/M01_*.md
+/docs/CONTENT_1_1_IMPLEMENTATION_REPORT.md
+/docs/LAUNCH_READINESS_REPORT.md
+/docs/LOCAL_DOCKER_INVENTORY.md
+/docs/NO_PRACTICE_PRELIMINARY_REPORT.md
 /.aistudio/
 /.agents/
 /.codex/
