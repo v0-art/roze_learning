@@ -34,7 +34,7 @@ async function checkReferences(db:PoolClient,courseId:string,entries:Awaited<Ret
 }
 export async function previewV3Content(db:PoolClient,actor:string,courseId:string,encoded:unknown){
  await requireMentor(db,actor,courseId,'can_manage_content');
- const pack=await readV3Content(decode(encoded));await checkReferences(db,courseId,pack.entries);const warnings=pack.entries.filter(entry=>entry.kind==='curriculum_plan'&&entry.value.courseId!==courseId).map(entry=>`План ${entry.id}: в файле указан курс ${entry.value.courseId}; пакет сохраняется в выбранном курсе ${courseId}, исходный идентификатор остаётся в содержимом.`);const provisional=pack.entries.filter(entry=>['control_work','exam'].includes(entry.kind)&&entry.value.content?.rubric?.draftOnly===true).map(entry=>entry.id);if(provisional.length)warnings.push(`Тестовые критерии в аттестациях ${provisional.join(', ')}: перед публикацией нужна утверждённая редакция.`);return {packageId:pack.manifest.packageId,changes:await changes(db,courseId,pack.entries,pack.manifest.formatVersion),warnings};
+ const pack=await readV3Content(decode(encoded));await checkReferences(db,courseId,pack.entries);const warnings=pack.entries.filter(entry=>entry.kind==='curriculum_plan'&&entry.value.courseId!==courseId).map(entry=>`План ${entry.id}: в файле указан курс ${entry.value.courseId}; пакет сохраняется в выбранном курсе ${courseId}, исходный идентификатор остаётся в содержимом.`);const provisional=pack.entries.filter(entry=>['control_work','exam'].includes(entry.kind)&&entry.value.content?.rubric?.draftOnly===true).map(entry=>entry.id);if(provisional.length)warnings.push(`Тестовые критерии в аттестациях ${provisional.join(', ')}: перед публикацией нужна утверждённая редакция.`);return {packageId:pack.manifest.packageId,formatVersion:pack.manifest.formatVersion,scope:pack.manifest.scope,changes:await changes(db,courseId,pack.entries,pack.manifest.formatVersion),warnings,blockedByDraftAssessments:provisional};
 }
 export async function listV3Content(db:PoolClient,actor:string,courseId:string){
  await requireMentor(db,actor,courseId,'can_manage_content');
@@ -155,11 +155,37 @@ export async function publishV3Content(db:PoolClient,actor:string,courseId:strin
  if(!Number.isInteger(revision)||Number(revision)<1)throw invalid('Некорректная редакция.');
  await db.query('BEGIN');try{await requireMentor(db,actor,courseId,'can_manage_content');const content=await db.query('SELECT kind,content FROM v3_content_revisions WHERE course_id=$1 AND entity_id=$2 AND revision=$3',[courseId,id,revision]);if(!content.rowCount)throw Object.assign(new Error('Редакция не найдена.'),{code:'NOT_FOUND'});if(['control_work','exam'].includes(content.rows[0].kind)&&content.rows[0].content.content?.rubric?.draftOnly===true)throw invalid('В рубрике указаны тестовые критерии draftOnly. Сначала загрузите утверждённую редакцию.');if(content.rows[0].kind==='curriculum_plan'){const assessmentIds=content.rows[0].content.items.filter((item:any)=>['control_work','exam'].includes(item.kind)).map((item:any)=>item.id);if(assessmentIds.length){const drafts=await db.query(`SELECT e.id,r.content FROM v3_content_entities e JOIN LATERAL (SELECT content FROM v3_content_revisions WHERE course_id=e.course_id AND entity_id=e.id ORDER BY CASE WHEN revision=e.published_revision THEN 0 ELSE 1 END,revision DESC LIMIT 1) r ON true WHERE e.course_id=$1 AND e.id=ANY($2::text[])`,[courseId,assessmentIds]);const blocked=drafts.rows.filter(row=>row.content.content?.rubric?.draftOnly===true).map(row=>row.id);if(blocked.length)throw invalid(`В плане есть аттестации с тестовыми критериями: ${blocked.join(', ')}. Загрузите утверждённые редакции.`);const inconsistent=drafts.rows.filter(row=>content.rows[0].content.items.find((item:any)=>item.id===row.id)?.blocksNext!==row.content.content?.blocksNext).map(row=>row.id);if(inconsistent.length)throw invalid(`Блокировка в плане не совпадает с аттестацией: ${inconsistent.join(', ')}. Обновите позицию плана.`)}}const updated=await db.query('UPDATE v3_content_entities SET published_revision=$3 WHERE course_id=$1 AND id=$2 RETURNING id',[courseId,id,revision]);if(!updated.rowCount)throw Object.assign(new Error('Редакция не найдена.'),{code:'NOT_FOUND'});await db.query("INSERT INTO course_audit_events(course_id,actor_id,action,target_type,target_id,new_value) VALUES($1,$2,'PUBLISH_V3_CONTENT','CONTENT',$3,$4)",[courseId,actor,id,String(revision)]);await db.query('COMMIT');return {id,revision}}catch(error){await db.query('ROLLBACK');throw error}
 }
-export async function exportV3Content(db:PoolClient,actor:string,courseId:string,version?:unknown):Promise<Buffer>{
+export async function exportV3Content(db:PoolClient,actor:string,courseId:string,version?:unknown,target?:{scope?:unknown;targetId?:unknown}):Promise<Buffer>{
  if(version!==undefined&&version!=='1.0'&&version!=='1.1')throw invalid('Некорректная версия экспорта.');
+ const rawScope=target?.scope;
+ if(rawScope!==undefined&&rawScope!=='course'&&rawScope!=='module'&&rawScope!=='topic'&&rawScope!=='item')throw invalid('Некорректная область экспорта.');
+ const targetId=target?.targetId;
+ if(rawScope&&rawScope!=='course'&&(typeof targetId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$/.test(targetId)))throw invalid('Некорректный идентификатор экспорта.');
  await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');try{
   await requireMentor(db,actor,courseId,'can_manage_content');
   let rows=(await db.query(`SELECT e.id,e.kind,r.content,r.assets,r.content_contract_version FROM v3_content_entities e JOIN LATERAL (SELECT content,assets,content_contract_version FROM v3_content_revisions WHERE course_id=e.course_id AND entity_id=e.id ORDER BY revision DESC LIMIT 1) r ON true WHERE e.course_id=$1 ORDER BY e.id`,[courseId])).rows;
+  let manifestScope:'mixed'|'module'|'topic'|'item'|'assessment_bank'='mixed';
+  if(rawScope==='module'){
+   const mod=rows.find(r=>r.id===targetId&&r.kind==='module');if(!mod)throw Object.assign(new Error('Модуль не найден.'),{code:'NOT_FOUND'});
+   const ids=new Set<string>();
+   for(const r of rows)if(r.id===targetId||r.content?.moduleId===targetId)ids.add(r.id);
+   for(const r of rows)if(ids.has(r.id)){if(typeof r.content?.content?.assessmentBankId==='string')ids.add(r.content.content.assessmentBankId);for(const sid of r.content?.content?.skillIds||[])if(typeof sid==='string')ids.add(sid)}
+   for(const r of rows)if(r.kind==='relation'){const c=r.content?.content||{},from=c.fromId??c.source,to=c.toId??c.target;if(typeof from==='string'&&typeof to==='string'&&ids.has(from)&&ids.has(to))ids.add(r.id)}
+   rows=rows.filter(r=>ids.has(r.id));manifestScope='module';
+  }else if(rawScope==='topic'){
+   const top=rows.find(r=>r.id===targetId&&r.kind==='topic');if(!top)throw Object.assign(new Error('Тема не найдена.'),{code:'NOT_FOUND'});
+   const ids=new Set<string>([targetId as string]);
+   for(const r of rows)if(['lesson','remedial','control_work','exam'].includes(r.kind)&&Array.isArray(r.content?.topicIds)&&r.content.topicIds.length===1&&r.content.topicIds[0]===targetId)ids.add(r.id);
+   for(const r of rows)if(ids.has(r.id)){if(typeof r.content?.content?.assessmentBankId==='string')ids.add(r.content.content.assessmentBankId);for(const sid of r.content?.content?.skillIds||[])if(typeof sid==='string')ids.add(sid)}
+   for(const r of rows)if(r.kind==='skill'&&Array.isArray(r.content?.topicIds)&&r.content.topicIds.includes(targetId))ids.add(r.id);
+   for(const r of rows)if(r.kind==='relation'){const c=r.content?.content||{},from=c.fromId??c.source,to=c.toId??c.target;if(typeof from==='string'&&typeof to==='string'&&ids.has(from)&&ids.has(to))ids.add(r.id)}
+   rows=rows.filter(r=>ids.has(r.id));manifestScope='topic';
+  }else if(rawScope==='item'){
+   const item=rows.find(r=>r.id===targetId&&['lesson','remedial','control_work','exam','regulation','assessment_bank'].includes(r.kind));if(!item)throw Object.assign(new Error('Материал не найден.'),{code:'NOT_FOUND'});
+   const ids=new Set<string>([item.id]);
+   if(['control_work','exam'].includes(item.kind)&&typeof item.content?.content?.assessmentBankId==='string'){const bank=rows.find(r=>r.id===item.content.content.assessmentBankId&&r.kind==='assessment_bank');if(bank&&bank.content_contract_version===item.content_contract_version)ids.add(bank.id)}
+   rows=rows.filter(r=>ids.has(r.id));manifestScope=item.kind==='assessment_bank'?'assessment_bank':'item';
+  }
   if(version!==undefined)rows=rows.filter(row=>row.content_contract_version===version);if(!rows.length)throw invalid('Нет материалов выбранной версии.');const versions=new Set(rows.map(row=>row.content_contract_version));if(versions.size!==1)throw invalid('Экспорт смешанных версий Content 1.0 и 1.1 одним архивом невозможен.');const exportVersion=rows[0].content_contract_version;
   const zip=new JSZip(),assets=new Map<string,string>(),entries=[];
   for(const [i,row] of rows.entries()){
@@ -168,7 +194,7 @@ export async function exportV3Content(db:PoolClient,actor:string,courseId:string
    const entityPath=`entities/${i+1}.json`;entries.push({id:row.id,kind:row.kind,path:entityPath});zip.file(entityPath,JSON.stringify(relocate(row.content),null,2));
   }
   for(const [name,text] of assets)zip.file(name,text);
-  zip.file('manifest.json',JSON.stringify({format:'rozephyr-content',formatVersion:exportVersion,packageId:`export-${crypto.randomUUID()}`,scope:'mixed',createdAt:new Date().toISOString(),source:'rozephyr-learning',entries},null,2));
+  zip.file('manifest.json',JSON.stringify({format:'rozephyr-content',formatVersion:exportVersion,packageId:`export-${crypto.randomUUID()}`,scope:manifestScope,createdAt:new Date().toISOString(),source:'rozephyr-learning',entries},null,2));
   const result=await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE'});await db.query('COMMIT');return result;
  }catch(error){await db.query('ROLLBACK');throw error}
 }
